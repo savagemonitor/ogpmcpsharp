@@ -10,8 +10,9 @@ one JSON command per line:
 {"name":"list_media","cameraId":"1234"}
 {"name":"get_camera_state","cameraId":"1234"}
 {"name":"get_setting","cameraId":"1234","settingId":2}
+{"name":"get_setting_options","settingId":2}
 {"name":"get_status","cameraId":"1234","statusId":70}
-{"name":"set_setting","cameraId":"1234","settingId":2,"option":9,"confirm":true}
+{"name":"set_setting","cameraId":"1234","settingId":2,"option":"NUM_1080","confirm":true}
 {"name":"shutter_start","cameraId":"1234"}
 {"name":"shutter_stop","cameraId":"1234"}
 ```
@@ -24,8 +25,9 @@ one JSON command per line:
 | `list_media` | `GoPro.Commands.GetMediaListAsync` | Implemented; returns the parsed GPSharp media list. Requires a discovered camera ID. |
 | `shutter_start` / `shutter_stop` | `GoPro.Commands.SetShutterAsync(true/false)` | Implemented; requires a discovered camera ID. |
 | `get_camera_state` | `GoPro.Statuses.GetCameraStateAsync`, `OpenGoProProtocolCatalog` | Reads a snapshot keyed by numeric IDs, omitting uncatalogued entries and decoding documented Boolean statuses. |
-| `get_setting` / `get_status` | `GetSetting(id).GetValueAsync<JsonElement>` / `GetStatus(id).GetValueAsync<JsonElement>`, `OpenGoProProtocolCatalog` | Reads an explicitly requested non-negative 32-bit ID, including uncatalogued IDs; status uses a fresh snapshot and documented Boolean values are decoded. |
-| `set_setting` | `GetSetting(id).SetValueAsync(option)` | Changes configuration; non-negative integer option and explicit user confirmation required. Camera determines which values are supported. |
+| `get_setting` / `get_status` | `GetEnumSetting(id).GetValueAsync()` or `GetSetting(id).GetValueAsync<JsonElement>` / `GetStatus(id).GetValueAsync<JsonElement>` | Reads an explicitly requested non-negative 32-bit ID, including uncatalogued IDs. Enum-backed settings return names; unknown enum options fail. Status uses a fresh snapshot and documented Boolean values are decoded. |
+| `get_setting_options` | `OpenGoProProtocolCatalog.GetSetting(id)` | Lists documented names for enum-backed settings, not camera-specific capability information. |
+| `set_setting` | `GetEnumSetting(id).SetValueAsync(enum)` or `GetSetting(id).SetValueAsync(option)` | Changes configuration; a documented enum name for enum settings, or a non-negative integer otherwise, and explicit confirmation are required. GPSharp transmits the numeric value. |
 | `set_camera_name` | `RequestSetCameraName` protobuf exists in GPSharp | Unsupported: no GPSharp operation/transport is implemented for it. |
 | `get_last_media` | `RequestGetLastCapturedMedia` protobuf exists in GPSharp | Unsupported: message availability is not an operation or transport. |
 | `set_turbo_active` | `RequestSetTurboActive` protobuf exists in GPSharp | Unsupported: no GPSharp operation/transport is implemented. |
@@ -37,6 +39,13 @@ The shared presentation applies the SDK metadata decoder to documented Boolean
 statuses and returns JSON `true` or `false`; an invalid Boolean value is an error.
 Other values remain raw JSON. Filtering changes the HTTP and console snapshot
 output only: GPSharp's underlying `CameraState` retains all IDs and raw values.
+Known enum settings in snapshots are shown by name; unknown enum options appear
+as `{"unrecognizedOption": <raw value>}` so the value is not mistaken for a
+documented enum. `get_setting` reports an error for an unknown enum option.
+`get_setting_options` exposes documented names, which may not all be supported
+by the connected camera. For enum-backed `set_setting` calls, callers must pass
+one of those names rather than an integer; non-enum settings still accept a
+non-negative integer. This changes the previous numeric enum option interface.
 
 The HTTP server uses stateless MCP transport; no session ID or per-client
 discovery cache is provided. Discovery is shared by the process and accepts

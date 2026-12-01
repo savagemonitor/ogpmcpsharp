@@ -43,6 +43,7 @@ public sealed class OpenGoProClient : IOpenGoProClient
                 CameraStatePresentation.FromState(await _sdk.GetCameraStateAsync(RequireCameraId(request.CameraId))), JsonOptions),
             "get_setting" => JsonSerializer.Serialize(
                 await _sdk.GetSettingAsync(RequireCameraId(request.CameraId), RequireId(request.SettingId)), JsonOptions),
+            "get_setting_options" => JsonSerializer.Serialize(SettingOptions.Describe(RequireId(request.SettingId)), JsonOptions),
             "get_status" => await GetStatusAsync(request),
             "set_setting" => await SetSettingAsync(request),
             "set_camera_name" or "get_last_media" or "set_turbo_active" or
@@ -80,11 +81,10 @@ public sealed class OpenGoProClient : IOpenGoProClient
     {
         var cameraId = RequireCameraId(request.CameraId);
         var settingId = RequireId(request.SettingId);
-        if (request.Option is null or < 0)
-            throw new ArgumentException("A non-negative integer option is required.");
         if (request.Confirm != true)
             throw new ArgumentException("Explicit confirmation is required to change a setting.");
-        await _sdk.SetSettingAsync(cameraId, settingId, request.Option.Value);
+        SettingOptions.Resolve(settingId, request.Option);
+        await _sdk.SetSettingAsync(cameraId, settingId, request.Option);
         return JsonSerializer.Serialize(new { success = true }, JsonOptions);
     }
 
@@ -92,5 +92,5 @@ public sealed class OpenGoProClient : IOpenGoProClient
         id is >= 0 ? id.Value : throw new ArgumentException("A non-negative integer ID is required.");
 
     private sealed record CameraCommand(
-        string Name, string? CameraId, int? SettingId, int? StatusId, long? Option, bool? Confirm);
+        string Name, string? CameraId, int? SettingId, int? StatusId, JsonElement Option, bool? Confirm);
 }

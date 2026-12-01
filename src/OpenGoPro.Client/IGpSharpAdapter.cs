@@ -14,7 +14,7 @@ public interface IGpSharpAdapter
     Task<CameraState> GetCameraStateAsync(string cameraId, CancellationToken cancellationToken = default);
     Task<JsonElement> GetSettingAsync(string cameraId, int settingId, CancellationToken cancellationToken = default);
     Task<JsonElement> GetStatusAsync(string cameraId, int statusId, CancellationToken cancellationToken = default);
-    Task SetSettingAsync(string cameraId, int settingId, long option, CancellationToken cancellationToken = default);
+    Task SetSettingAsync(string cameraId, int settingId, JsonElement option, CancellationToken cancellationToken = default);
 }
 
 public sealed record CameraSummary(

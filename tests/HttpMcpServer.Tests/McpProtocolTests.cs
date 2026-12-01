@@ -37,10 +37,12 @@ public sealed class McpProtocolTests
         Assert.NotNull(client.NegotiatedProtocolVersion);
         Assert.Null(client.SessionId);
         var tools = await client.ListToolsAsync();
-        Assert.Equal(new[] { "get_camera_state", "get_setting", "get_status", "list_cameras", "list_media", "set_setting", "shutter_start", "shutter_stop" },
+        Assert.Equal(new[] { "get_camera_state", "get_setting", "get_setting_options", "get_status", "list_cameras", "list_media", "set_setting", "shutter_start", "shutter_stop" },
             tools.Select(t => t.Name).OrderBy(n => n).ToArray());
         Assert.Contains("recording", tools.Single(t => t.Name == "shutter_start").Description);
         Assert.Contains("explicit confirmation", tools.Single(t => t.Name == "set_setting").Description);
+        Assert.Contains("option name", tools.Single(t => t.Name == "set_setting").JsonSchema
+            .GetProperty("properties").GetProperty("option").GetProperty("description").GetString());
         var cameras = await client.CallToolAsync("list_cameras");
         Assert.NotEqual(true, cameras.IsError);
         var json = JsonDocument.Parse(Assert.Single(cameras.Content.OfType<TextContentBlock>()).Text);
@@ -60,10 +62,10 @@ public sealed class McpProtocolTests
     {
         var adapter = new Mock<IGpSharpAdapter>(MockBehavior.Strict);
         adapter.Setup(x => x.GetSettingAsync("test-id", 2, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(JsonSerializer.SerializeToElement(9));
+            .ReturnsAsync(JsonSerializer.SerializeToElement("NUM_1080"));
         adapter.Setup(x => x.GetStatusAsync("test-id", 70, It.IsAny<CancellationToken>()))
             .ReturnsAsync(JsonSerializer.SerializeToElement(83));
-        adapter.Setup(x => x.SetSettingAsync("test-id", 2, 9, It.IsAny<CancellationToken>()))
+        adapter.Setup(x => x.SetSettingAsync("test-id", 2, It.Is<JsonElement>(v => v.GetString() == "NUM_1080"), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
         using var factory = CreateFactory(adapter.Object);
         using var http = factory.CreateClient();
@@ -72,24 +74,24 @@ public sealed class McpProtocolTests
         var settingArgs = new Dictionary<string, object?> { ["cameraId"] = "test-id", ["settingId"] = 2 };
         var setting = await client.CallToolAsync("get_setting", settingArgs);
         Assert.NotEqual(true, setting.IsError);
-        Assert.Equal("9", Assert.Single(setting.Content.OfType<TextContentBlock>()).Text);
+        Assert.Equal("\"NUM_1080\"", Assert.Single(setting.Content.OfType<TextContentBlock>()).Text);
         var status = await client.CallToolAsync("get_status",
             new Dictionary<string, object?> { ["cameraId"] = "test-id", ["statusId"] = 70 });
         Assert.NotEqual(true, status.IsError);
         Assert.Equal("83", Assert.Single(status.Content.OfType<TextContentBlock>()).Text);
 
-        var args = new Dictionary<string, object?> { ["cameraId"] = "test-id", ["settingId"] = 2, ["option"] = 9, ["confirm"] = false };
+        var args = new Dictionary<string, object?> { ["cameraId"] = "test-id", ["settingId"] = 2, ["option"] = "NUM_1080", ["confirm"] = false };
         Assert.True((await client.CallToolAsync("set_setting", args)).IsError);
         args["confirm"] = true;
         args["option"] = -1;
         Assert.True((await client.CallToolAsync("set_setting", args)).IsError);
-        args["option"] = 9;
+        args["option"] = "NUM_1080";
         args["settingId"] = -1;
         Assert.True((await client.CallToolAsync("set_setting", args)).IsError);
         args["settingId"] = 2;
         Assert.NotEqual(true, (await client.CallToolAsync("set_setting", args)).IsError);
         adapter.VerifyAll();
-        adapter.Verify(x => x.SetSettingAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Once);
+        adapter.Verify(x => x.SetSettingAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<JsonElement>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -98,7 +100,7 @@ public sealed class McpProtocolTests
         var adapter = new Mock<IGpSharpAdapter>(MockBehavior.Strict);
         adapter.Setup(x => x.GetStatusAsync("test-id", 70, It.IsAny<CancellationToken>()))
             .ThrowsAsync(new KeyNotFoundException("private details"));
-        adapter.Setup(x => x.SetSettingAsync("test-id", 2, 9, It.IsAny<CancellationToken>()))
+        adapter.Setup(x => x.SetSettingAsync("test-id", 2, It.IsAny<JsonElement>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new HttpRequestException("private details"));
         using var factory = CreateFactory(adapter.Object);
         using var http = factory.CreateClient();
@@ -106,7 +108,7 @@ public sealed class McpProtocolTests
         var status = await client.CallToolAsync("get_status",
             new Dictionary<string, object?> { ["cameraId"] = "test-id", ["statusId"] = 70 });
         var set = await client.CallToolAsync("set_setting",
-            new Dictionary<string, object?> { ["cameraId"] = "test-id", ["settingId"] = 2, ["option"] = 9, ["confirm"] = true });
+            new Dictionary<string, object?> { ["cameraId"] = "test-id", ["settingId"] = 2, ["option"] = "NUM_1080", ["confirm"] = true });
         Assert.True(status.IsError);
         Assert.True(set.IsError);
         Assert.DoesNotContain("private details", Assert.Single(set.Content.OfType<TextContentBlock>()).Text);
@@ -119,13 +121,16 @@ public sealed class McpProtocolTests
         fakeBuilder.WebHost.UseUrls("http://127.0.0.1:0");
         await using var camera = fakeBuilder.Build();
         var writes = 0;
+        var wireOptions = new List<string>();
+        var readOption = 9;
         camera.MapGet("/gopro/camera/state", () =>
             Results.Text("""{"status":{"1":1,"6":0,"8":2,"70":83,"270":3},"settings":{"2":9,"275":1}}""", "application/json"));
         camera.MapGet("/gopro/camera/setting", (HttpRequest request) =>
         {
             if (!request.Query.ContainsKey("option"))
-                return Results.Text("""{"option":9}""", "application/json");
+                return Results.Text($"{{\"option\":{readOption}}}", "application/json");
             Interlocked.Increment(ref writes);
+            wireOptions.Add(request.Query["option"].ToString());
             return request.Query["option"] == "7"
                 ? Results.Text("""{"error":3,"setting_id":2,"option_id":7,"supported_options":[{"id":9,"display_name":"4K"}]}""",
                     "application/json", statusCode: 403)
@@ -156,7 +161,12 @@ public sealed class McpProtocolTests
         Assert.Equal("false", Assert.Single(falseStatus.Content.OfType<TextContentBlock>()).Text);
         var setting = await client.CallToolAsync("get_setting",
             new Dictionary<string, object?> { ["cameraId"] = "1234", ["settingId"] = 2 });
-        Assert.Equal("9", Assert.Single(setting.Content.OfType<TextContentBlock>()).Text);
+        Assert.Equal("\"NUM_1080\"", Assert.Single(setting.Content.OfType<TextContentBlock>()).Text);
+        var rawSetting = await client.CallToolAsync("get_setting",
+            new Dictionary<string, object?> { ["cameraId"] = "1234", ["settingId"] = 275 });
+        Assert.Equal("9", Assert.Single(rawSetting.Content.OfType<TextContentBlock>()).Text);
+        var options = await client.CallToolAsync("get_setting_options", new Dictionary<string, object?> { ["settingId"] = 2 });
+        Assert.Contains("NUM_1080", Assert.Single(options.Content.OfType<TextContentBlock>()).Text);
         var status = await client.CallToolAsync("get_status",
             new Dictionary<string, object?> { ["cameraId"] = "1234", ["statusId"] = 70 });
         Assert.Equal("83", Assert.Single(status.Content.OfType<TextContentBlock>()).Text);
@@ -167,13 +177,23 @@ public sealed class McpProtocolTests
             new Dictionary<string, object?> { ["cameraId"] = "1234", ["statusId"] = 71 });
         Assert.True(missingStatus.IsError);
         Assert.Contains("did not report", Assert.Single(missingStatus.Content.OfType<TextContentBlock>()).Text);
-        var args = new Dictionary<string, object?> { ["cameraId"] = "1234", ["settingId"] = 2, ["option"] = 7, ["confirm"] = true };
+        var args = new Dictionary<string, object?> { ["cameraId"] = "1234", ["settingId"] = 2, ["option"] = "NUM_1440", ["confirm"] = true };
         var rejected = await client.CallToolAsync("set_setting", args);
         Assert.True(rejected.IsError);
         Assert.Contains("4K", Assert.Single(rejected.Content.OfType<TextContentBlock>()).Text);
-        args["option"] = 9;
+        args["option"] = "NUM_1080";
         Assert.NotEqual(true, (await client.CallToolAsync("set_setting", args)).IsError);
+        args["option"] = "NOT_AN_OPTION";
+        Assert.True((await client.CallToolAsync("set_setting", args)).IsError);
+        args["option"] = 9;
+        Assert.True((await client.CallToolAsync("set_setting", args)).IsError);
+        Assert.Equal(new[] { "7", "9" }, wireOptions);
         Assert.Equal(2, writes);
+        readOption = 99999;
+        var unknown = await client.CallToolAsync("get_setting",
+            new Dictionary<string, object?> { ["cameraId"] = "1234", ["settingId"] = 2 });
+        Assert.True(unknown.IsError);
+        Assert.Contains("unknown", Assert.Single(unknown.Content.OfType<TextContentBlock>()).Text);
     }
 
     [Fact]
@@ -183,7 +203,7 @@ public sealed class McpProtocolTests
         fakeBuilder.WebHost.UseUrls("http://127.0.0.1:0");
         await using var camera = fakeBuilder.Build();
         camera.MapGet("/gopro/camera/state", () =>
-            Results.Text("""{"status":{"1":1,"6":0,"70":83,"270":3},"settings":{"2":9,"275":1}}""", "application/json"));
+            Results.Text("""{"status":{"1":1,"6":0,"70":83,"270":3},"settings":{"2":9,"3":99999,"275":1}}""", "application/json"));
         await camera.StartAsync();
         var address = camera.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
         var discovery = new SnapshotDiscovery { Port = new Uri(address).Port, Address = "127.0.0.1" };
@@ -202,7 +222,8 @@ public sealed class McpProtocolTests
         Assert.Equal(83, stateJson.RootElement.GetProperty("statuses").GetProperty("70").GetInt32());
         Assert.True(stateJson.RootElement.GetProperty("statuses").GetProperty("1").GetBoolean());
         Assert.False(stateJson.RootElement.GetProperty("statuses").GetProperty("6").GetBoolean());
-        Assert.Equal(9, stateJson.RootElement.GetProperty("settings").GetProperty("2").GetInt32());
+        Assert.Equal("NUM_1080", stateJson.RootElement.GetProperty("settings").GetProperty("2").GetString());
+        Assert.Equal(99999, stateJson.RootElement.GetProperty("settings").GetProperty("3").GetProperty("unrecognizedOption").GetInt32());
         Assert.False(stateJson.RootElement.GetProperty("settings").TryGetProperty("275", out _));
         Assert.False(stateJson.RootElement.GetProperty("statuses").TryGetProperty("270", out _));
     }

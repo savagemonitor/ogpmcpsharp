@@ -50,7 +50,7 @@ public sealed class CameraTools(IGpSharpAdapter adapter, ILogger<CameraTools> lo
     }
 
     [McpServerTool(Name = "get_camera_state", ReadOnly = true, Destructive = false, Idempotent = true),
-     Description("Read a camera snapshot keyed by numeric Open GoPro ID. Only catalogued settings and statuses are included; documented Boolean statuses are decoded.")]
+     Description("Read a camera snapshot keyed by numeric Open GoPro ID. Only catalogued settings and statuses are included; enum settings and Boolean statuses are decoded.")]
     public async Task<string> GetCameraState(
         [Description("Camera ID returned by list_cameras.")] string cameraId,
         CancellationToken cancellationToken)
@@ -61,7 +61,7 @@ public sealed class CameraTools(IGpSharpAdapter adapter, ILogger<CameraTools> lo
     }
 
     [McpServerTool(Name = "get_setting", ReadOnly = true, Destructive = false, Idempotent = true),
-     Description("Read a camera setting option by Open GoPro numeric setting ID. Available IDs and values depend on the camera.")]
+     Description("Read a camera setting option by numeric ID. Documented enum settings return their option name; other settings return raw JSON.")]
     public async Task<string> GetSetting(
         [Description("Camera ID returned by list_cameras.")] string cameraId,
         [Description("Non-negative Open GoPro numeric setting ID.")] int settingId,
@@ -71,6 +71,16 @@ public sealed class CameraTools(IGpSharpAdapter adapter, ILogger<CameraTools> lo
         ValidateId(settingId, "Setting");
         return JsonSerializer.Serialize(await ExecuteAsync(
             () => adapter.GetSettingAsync(cameraId, settingId, cancellationToken), "Setting read"), JsonOptions);
+    }
+
+    [McpServerTool(Name = "get_setting_options", ReadOnly = true, Destructive = false, Idempotent = true),
+     Description("List documented enum option names for a numeric setting ID. Names are not a guarantee of camera-specific support.")]
+    public async Task<string> GetSettingOptions(
+        [Description("Non-negative Open GoPro numeric setting ID.")] int settingId)
+    {
+        ValidateId(settingId, "Setting");
+        return JsonSerializer.Serialize(await ExecuteAsync(
+            () => Task.FromResult(SettingOptions.Describe(settingId)), "Setting option lookup"), JsonOptions);
     }
 
     [McpServerTool(Name = "get_status", ReadOnly = true, Destructive = false, Idempotent = true),
@@ -91,18 +101,17 @@ public sealed class CameraTools(IGpSharpAdapter adapter, ILogger<CameraTools> lo
     public async Task<string> SetSetting(
         [Description("Camera ID returned by list_cameras.")] string cameraId,
         [Description("Non-negative Open GoPro numeric setting ID.")] int settingId,
-        [Description("Non-negative integer option value supported by the camera.")] long option,
+        [Description("For documented enum settings, an option name from get_setting_options; otherwise a non-negative integer.")] JsonElement option,
         [Description("True only after the user explicitly confirms this exact setting change.")] bool confirm,
         CancellationToken cancellationToken)
     {
         ValidateCameraId(cameraId);
         ValidateId(settingId, "Setting");
-        if (option < 0)
-            throw new McpException("Setting option must be a non-negative integer.");
         if (!confirm)
             throw new McpException("Explicit user confirmation is required before changing a setting.");
         await ExecuteAsync(async () =>
         {
+            SettingOptions.Resolve(settingId, option);
             await adapter.SetSettingAsync(cameraId, settingId, option, cancellationToken);
             return true;
         }, "Setting update");
@@ -137,6 +146,10 @@ public sealed class CameraTools(IGpSharpAdapter adapter, ILogger<CameraTools> lo
         {
             var options = JsonSerializer.Serialize(error.SupportedOptions, JsonOptions);
             throw new McpException($"Camera rejected setting {error.SettingId}, option {error.OptionId} (error {error.ErrorCode}). Supported options: {options}");
+        }
+        catch (SettingOptionException error)
+        {
+            throw new McpException(error.Message);
         }
         catch (KeyNotFoundException)
         {

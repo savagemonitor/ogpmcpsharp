@@ -93,6 +93,14 @@ public sealed class GpSharpAdapter : IGpSharpAdapter
     {
         ValidateId(settingId, nameof(settingId));
         var camera = await GetCameraAsync(cameraId, cancellationToken);
+        if (OpenGoProProtocolCatalog.GetSetting(settingId)?.ClrType?.IsEnum == true)
+        {
+            var result = await camera.Settings.GetEnumSetting(settingId).GetValueAsync(cancellationToken);
+            if (!result.IsSuccess && result.Error is JsonException)
+                throw new SettingOptionException($"Setting {settingId} returned an unknown or invalid enum option.");
+            var value = RequireValue(result, "setting");
+            return JsonSerializer.SerializeToElement(value.ToString());
+        }
         return RequireValue(await camera.Settings.GetSetting(settingId).GetValueAsync<JsonElement>(cancellationToken), "setting");
     }
 
@@ -103,12 +111,14 @@ public sealed class GpSharpAdapter : IGpSharpAdapter
         return RequireValue(await camera.Statuses.GetStatus(statusId).GetValueAsync<JsonElement>(cancellationToken), "status");
     }
 
-    public async Task SetSettingAsync(string cameraId, int settingId, long option, CancellationToken cancellationToken = default)
+    public async Task SetSettingAsync(string cameraId, int settingId, JsonElement option, CancellationToken cancellationToken = default)
     {
         ValidateId(settingId, nameof(settingId));
-        ArgumentOutOfRangeException.ThrowIfNegative(option);
+        var value = SettingOptions.Resolve(settingId, option);
         var camera = await GetCameraAsync(cameraId, cancellationToken);
-        var result = await camera.Settings.GetSetting(settingId).SetValueAsync(option, cancellationToken);
+        var result = value is Enum enumValue
+            ? await camera.Settings.GetEnumSetting(settingId).SetValueAsync(enumValue, cancellationToken)
+            : await camera.Settings.GetSetting(settingId).SetValueAsync((long)value, cancellationToken);
         if (!result.IsSuccess)
         {
             throw result.Error ?? new InvalidOperationException("GPSharp failed to update the setting.");

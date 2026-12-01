@@ -11,11 +11,22 @@ public static class CameraStatePresentation
     {
         Settings = state.Settings
             .Where(item => OpenGoProProtocolCatalog.GetSetting(item.Key) is not null)
-            .ToDictionary(item => item.Key, item => item.Value),
+            .ToDictionary(item => item.Key, item => SettingValue(item.Key, item.Value)),
         Statuses = state.Statuses
             .Where(item => OpenGoProProtocolCatalog.GetStatus(item.Key) is not null)
             .ToDictionary(item => item.Key, item => StatusValue(item.Key, item.Value))
     };
+
+    public static object SettingValue(int settingId, JsonElement value)
+    {
+        var metadata = OpenGoProProtocolCatalog.GetSetting(settingId);
+        if (metadata?.ClrType?.IsEnum != true)
+            return value;
+
+        return metadata.TryGetTypedValue(value, out var decoded) && decoded is Enum enumValue
+            ? enumValue.ToString()
+            : new { unrecognizedOption = value };
+    }
 
     public static object StatusValue(int statusId, JsonElement value)
     {

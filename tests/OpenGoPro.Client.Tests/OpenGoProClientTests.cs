@@ -62,18 +62,18 @@ public class OpenGoProClientTests
     public async Task SendMcpCommandAsync_SettingAndStatusCalls_AreValidatedAndDispatched()
     {
         var sdk = new Mock<IGpSharpAdapter>(MockBehavior.Strict);
-        sdk.Setup(x => x.GetSettingAsync("1234", 2, default)).ReturnsAsync(JsonSerializer.SerializeToElement(9));
+        sdk.Setup(x => x.GetSettingAsync("1234", 2, default)).ReturnsAsync(JsonSerializer.SerializeToElement("NUM_1080"));
         sdk.Setup(x => x.GetStatusAsync("1234", 70, default)).ReturnsAsync(JsonSerializer.SerializeToElement(83));
-        sdk.Setup(x => x.SetSettingAsync("1234", 2, 9, default)).Returns(Task.CompletedTask);
+        sdk.Setup(x => x.SetSettingAsync("1234", 2, It.Is<JsonElement>(v => v.GetString() == "NUM_1080"), default)).Returns(Task.CompletedTask);
         var client = new OpenGoProClient(sdk.Object);
-        Assert.Equal("9", await client.SendMcpCommandAsync("""{"name":"get_setting","cameraId":"1234","settingId":2}"""));
+        Assert.Equal("\"NUM_1080\"", await client.SendMcpCommandAsync("""{"name":"get_setting","cameraId":"1234","settingId":2}"""));
         Assert.Equal("83", await client.SendMcpCommandAsync("""{"name":"get_status","cameraId":"1234","statusId":70}"""));
         await Assert.ThrowsAsync<ArgumentException>(() =>
-            client.SendMcpCommandAsync("""{"name":"set_setting","cameraId":"1234","settingId":2,"option":9}"""));
+            client.SendMcpCommandAsync("""{"name":"set_setting","cameraId":"1234","settingId":2,"option":"NUM_1080"}"""));
         await Assert.ThrowsAsync<ArgumentException>(() =>
-            client.SendMcpCommandAsync("""{"name":"set_setting","cameraId":"1234","settingId":-1,"option":9,"confirm":true}"""));
+            client.SendMcpCommandAsync("""{"name":"set_setting","cameraId":"1234","settingId":-1,"option":"NUM_1080","confirm":true}"""));
         Assert.Equal("""{"success":true}""", await client.SendMcpCommandAsync(
-            """{"name":"set_setting","cameraId":"1234","settingId":2,"option":9,"confirm":true}"""));
+            """{"name":"set_setting","cameraId":"1234","settingId":2,"option":"NUM_1080","confirm":true}"""));
         sdk.VerifyAll();
     }
 
@@ -90,6 +90,26 @@ public class OpenGoProClientTests
         Assert.Equal("false", await client.SendMcpCommandAsync("""{"name":"get_status","cameraId":"1234","statusId":6}"""));
         await Assert.ThrowsAsync<FormatException>(() =>
             client.SendMcpCommandAsync("""{"name":"get_status","cameraId":"1234","statusId":8}"""));
+        sdk.VerifyAll();
+    }
+
+    [Fact]
+    public async Task SettingOptionsRejectWrongShapeAndKeepNonEnumNumericSupport()
+    {
+        var sdk = new Mock<IGpSharpAdapter>(MockBehavior.Strict);
+        sdk.Setup(x => x.SetSettingAsync("1234", 275, It.Is<JsonElement>(v => v.GetInt64() == 1), default))
+            .Returns(Task.CompletedTask);
+        var client = new OpenGoProClient(sdk.Object);
+
+        Assert.Contains("NUM_1080", await client.SendMcpCommandAsync("""{"name":"get_setting_options","settingId":2}"""));
+        await Assert.ThrowsAsync<SettingOptionException>(() =>
+            client.SendMcpCommandAsync("""{"name":"set_setting","cameraId":"1234","settingId":2,"option":9,"confirm":true}"""));
+        await Assert.ThrowsAsync<SettingOptionException>(() =>
+            client.SendMcpCommandAsync("""{"name":"set_setting","cameraId":"1234","settingId":2,"option":"9","confirm":true}"""));
+        await Assert.ThrowsAsync<SettingOptionException>(() =>
+            client.SendMcpCommandAsync("""{"name":"get_setting_options","settingId":275}"""));
+        Assert.Equal("""{"success":true}""", await client.SendMcpCommandAsync(
+            """{"name":"set_setting","cameraId":"1234","settingId":275,"option":1,"confirm":true}"""));
         sdk.VerifyAll();
     }
 
